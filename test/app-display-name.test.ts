@@ -5,6 +5,7 @@ import { load as loadYaml } from 'js-yaml';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { APP_DISPLAY_NAME } from '../src/shared/app-brand-name.js';
 import { MAIN_TEXTS } from '../src/shared/main-texts.js';
+import { trayPresentationChanges } from '../src/main/tray-state.js';
 
 const name = `${APP_DISPLAY_NAME} (dev)` as const;
 const about = `About ${APP_DISPLAY_NAME} (dev)` as const;
@@ -82,12 +83,21 @@ it.each([
   // Exercise the actual tooltip path with both branding modes and localized status labels.
   const { mainText, setMainTextTranslations } = await import('../src/main/main-texts.js');
   const source = read('src/main/index.ts');
-  const tooltip = source.slice(source.indexOf('function refreshTray(): void'), source.indexOf('  const cosBrowser = loadedCosBrowser();'))
-    .replace('function refreshTray(): void', 'function refreshTray()') + '\n}';
-  const tray = { setImage: vi.fn(), setToolTip: vi.fn() };
+  const start = source.indexOf('function refreshTray(): void');
+  const end = source.indexOf('\n}\n', start) + 2;
+  const refresh = source.slice(start, end).replace('function refreshTray(): void', 'function refreshTray()');
+  const tray = { setImage: vi.fn(), setToolTip: vi.fn(), setContextMenu: vi.fn() };
   const status = { state: 'disconnected', offlineCause: '' };
-  const context = vm.createContext({ appBrand, mainText, tray, getStatus: () => status, trayIcon: vi.fn() });
-  vm.runInContext(tooltip, context);
+  const context = vm.createContext({
+    appBrand, mainText, tray, getStatus: () => status, trayIcon: vi.fn(),
+    trayPresentationChanges, lastTrayPresentation: null,
+    loadedCosBrowser: () => null,
+    Menu: { buildFromTemplate: vi.fn(items => items) },
+    windowActivation: { request: vi.fn() },
+    connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
+    logWarn: vi.fn(), quitting: false
+  });
+  vm.runInContext(refresh, context);
   const languages: Record<string, string>[] = [{}, { Connected: '接続済み', 'Not connected': '未接続', 'No internet': 'インターネット接続なし', 'OpenAI outage': 'OpenAIの障害' }];
   for (const translations of languages) {
     setMainTextTranslations(translations);
@@ -110,6 +120,30 @@ it.each([
       { label: 'Electron', submenu: { items: [{ role: 'about', label: about }, quit] } }, otherMenu
     ] });
   } else expect(native.Menu.setApplicationMenu).not.toHaveBeenCalled();
+});
+
+it('does not republish unchanged tray state during repeated tunnel health reports', () => {
+  const source = read('src/main/index.ts');
+  const start = source.indexOf('function refreshTray(): void');
+  const end = source.indexOf('\n}\n', start) + 2;
+  const refresh = source.slice(start, end).replace('function refreshTray(): void', 'function refreshTray()');
+  const tray = { setImage: vi.fn(), setToolTip: vi.fn(), setContextMenu: vi.fn() };
+  const status = { state: 'connected', offlineCause: '' };
+  const context = vm.createContext({
+    appBrand: { displayName: APP_DISPLAY_NAME }, mainText: (value: string) => value,
+    tray, getStatus: () => status, trayIcon: vi.fn(), trayPresentationChanges,
+    lastTrayPresentation: null, loadedCosBrowser: () => null,
+    Menu: { buildFromTemplate: vi.fn(items => items) },
+    windowActivation: { request: vi.fn() },
+    connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
+    logWarn: vi.fn(), quitting: false
+  });
+  vm.runInContext(refresh, context);
+  vm.runInContext('refreshTray()', context);
+  vm.runInContext('refreshTray()', context);
+  expect(tray.setImage).toHaveBeenCalledTimes(1);
+  expect(tray.setToolTip).toHaveBeenCalledTimes(1);
+  expect(tray.setContextMenu).toHaveBeenCalledTimes(1);
 });
 
 it('preserves literal package identity and the display-only state projection', () => {

@@ -17,8 +17,11 @@ Upstream build/source projects:
 - Windows libvips builds: https://github.com/libvips/build-win64-mxe
 - libvips source: https://github.com/libvips/libvips
 
-The current dependency set uses sharp 0.35.4 / libvips 8.18.6. The release pipeline
-places `Chat-On-Steroids-Native-Sources.tar.gz` beside the matching installers at:
+The current dependency set uses sharp 0.35.4 / libvips 8.18.6. Linux x64 uses
+`@janhapke/sharp-electron` 0.35.4-electron.1, a symbol-isolated rebuild for Electron's
+system GLib; other targets continue to use upstream Sharp. Its pinned source repository
+and the upstream Sharp/libvips sources are included in the release source archive. The
+release pipeline places `Chat-On-Steroids-Native-Sources.tar.gz` beside the matching installers at:
 https://github.com/totec448-spec/chat-on-steroids/releases
 Use the source archive and checksums from the same release as your installer.
 

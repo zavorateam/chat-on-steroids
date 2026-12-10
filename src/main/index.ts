@@ -144,6 +144,7 @@ import {
 } from './window-lifecycle.js';
 import { linuxTrayReachable } from './linux-tray.js';
 import { trayGuidArgsForPlatform, trayImageSpec } from './tray-image.js';
+import { trayPresentationChanges, type TrayPresentation } from './tray-state.js';
 import { browserWindowIconPath } from './window-icon.js';
 import { approvedChatGptImageRequest, RENDERER_CONTENT_SECURITY_POLICY } from './renderer-csp.js';
 import { editContextMenuTemplate } from './edit-context-menu.js';
@@ -159,6 +160,7 @@ const MAIN_TEXTS_STATE = 'main-texts';
 let window: BrowserWindow | null = null;
 let savedWindowBounds: unknown = null;
 let tray: Tray | null = null;
+let lastTrayPresentation: TrayPresentation | null = null;
 /** Linux only: whether a StatusNotifier watcher owns its bus name, read once the tray exists; null until then or when unknown. */
 let linuxTrayVisible: boolean | null = null;
 /** Linux only: the window was hidden before the tray check answered, so a later "no tray" has to bring it back. */
@@ -436,38 +438,53 @@ function refreshTray(): void {
   // Offline keeps the running icon: the bridge is up, the internet is not.
   const running = connected || offline;
   const label = mainText(connected ? 'Connected' : offline ? (getStatus().offlineCause === 'service' ? 'OpenAI outage' : 'No internet') : 'Not connected');
-  tray.setImage(trayIcon(running));
-  // Not lowercased: that would break translated nouns ("Keine Internetverbindung").
-  tray.setToolTip(`${mainText(appBrand.displayName)} — ${label}`);
+  // The tunnel refreshes its health snapshot every 15 seconds and republishes the same
+  // connection state. Avoid sending identical native mutations through GTK/AppIndicator.
   const cosBrowser = loadedCosBrowser();
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label, enabled: false },
-      { type: 'separator' },
-      { label: mainText('Open'), click: windowActivation.request },
-      // The CoS browser lives in the tray: its windows never sit in a taskbar or dock. Only once
-      // it is selected and loaded; the default extension path shows exactly the menu it had.
-      ...(cosBrowser && getConfig().ui.chatBrowser === 'cos' ? [{
-        label: mainText(cosBrowser.visible() ? 'Hide browser' : 'Show browser'),
-        click: () => {
-          if (cosBrowser.visible()) cosBrowser.hide();
-          else void cosBrowser.show().catch(error => logWarn(`cos browser: could not show: ${error instanceof Error ? error.message : String(error)}`));
+  const browserMenuLabel = cosBrowser && getConfig().ui.chatBrowser === 'cos'
+    ? mainText(cosBrowser.visible() ? 'Hide browser' : 'Show browser')
+    : null;
+  const tooltip = `${mainText(appBrand.displayName)} — ${label}`;
+  const menuKey = JSON.stringify([
+    label, mainText('Open'), browserMenuLabel,
+    mainText(running ? 'Disconnect' : 'Connect'), mainText('Quit')
+  ]);
+  const nextPresentation = { running, tooltip, menuKey };
+  const changes = trayPresentationChanges(lastTrayPresentation, nextPresentation);
+
+  if (changes.image) tray.setImage(trayIcon(running));
+  // Not lowercased: that would break translated nouns ("Keine Internetverbindung").
+  if (changes.tooltip) tray.setToolTip(tooltip);
+  if (changes.menu) {
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label, enabled: false },
+        { type: 'separator' },
+        { label: mainText('Open'), click: windowActivation.request },
+        // The CoS browser lives in the tray; its windows never sit in a taskbar or dock.
+        ...(browserMenuLabel && cosBrowser ? [{
+          label: browserMenuLabel,
+          click: () => {
+            if (cosBrowser.visible()) cosBrowser.hide();
+            else void cosBrowser.show().catch(error => logWarn(`cos browser: could not show: ${error instanceof Error ? error.message : String(error)}`));
+          }
+        }] : []),
+        {
+          label: mainText(running ? 'Disconnect' : 'Connect'),
+          click: () => void (running ? disconnect() : connect())
+        },
+        { type: 'separator' },
+        {
+          label: mainText('Quit'),
+          click: () => {
+            quitting = true;
+            app.quit();
+          }
         }
-      }] : []),
-      {
-        label: mainText(running ? 'Disconnect' : 'Connect'),
-        click: () => void (running ? disconnect() : connect())
-      },
-      { type: 'separator' },
-      {
-        label: mainText('Quit'),
-        click: () => {
-          quitting = true;
-          app.quit();
-        }
-      }
-    ])
-  );
+      ])
+    );
+  }
+  lastTrayPresentation = nextPresentation;
 }
 
 app.on('second-instance', (_event, argv) => {
