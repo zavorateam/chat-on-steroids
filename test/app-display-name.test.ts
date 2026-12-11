@@ -90,12 +90,12 @@ it.each([
   const status = { state: 'disconnected', offlineCause: '' };
   const context = vm.createContext({
     appBrand, mainText, tray, getStatus: () => status, trayIcon: vi.fn(),
-    trayPresentationChanges, lastTrayPresentation: null,
+    trayPresentationChanges, lastTrayPresentation: null, trayUnchangedNoted: false,
     loadedCosBrowser: () => null,
     Menu: { buildFromTemplate: vi.fn(items => items) },
     windowActivation: { request: vi.fn() },
     connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
-    logWarn: vi.fn(), quitting: false
+    logInfo: vi.fn(), logWarn: vi.fn(), quitting: false
   });
   vm.runInContext(refresh, context);
   const languages: Record<string, string>[] = [{}, { Connected: '接続済み', 'Not connected': '未接続', 'No internet': 'インターネット接続なし', 'OpenAI outage': 'OpenAIの障害' }];
@@ -132,11 +132,11 @@ it('does not republish unchanged tray state during repeated tunnel health report
   const context = vm.createContext({
     appBrand: { displayName: APP_DISPLAY_NAME }, mainText: (value: string) => value,
     tray, getStatus: () => status, trayIcon: vi.fn(), trayPresentationChanges,
-    lastTrayPresentation: null, loadedCosBrowser: () => null,
+    lastTrayPresentation: null, trayUnchangedNoted: false, loadedCosBrowser: () => null,
     Menu: { buildFromTemplate: vi.fn(items => items) },
     windowActivation: { request: vi.fn() },
     connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
-    logWarn: vi.fn(), quitting: false
+    logInfo: vi.fn(), logWarn: vi.fn(), quitting: false
   });
   vm.runInContext(refresh, context);
   vm.runInContext('refreshTray()', context);
@@ -144,6 +144,8 @@ it('does not republish unchanged tray state during repeated tunnel health report
   expect(tray.setImage).toHaveBeenCalledTimes(1);
   expect(tray.setToolTip).toHaveBeenCalledTimes(1);
   expect(tray.setContextMenu).toHaveBeenCalledTimes(1);
+  expect(context.logInfo).toHaveBeenCalledTimes(1);
+  expect(context.logInfo).toHaveBeenCalledWith('tray: skipped unchanged native presentation; health refresh reported no visible changes');
 });
 
 it('preserves literal package identity and the display-only state projection', () => {
