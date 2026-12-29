@@ -796,15 +796,8 @@ it('retries a sidebar policy repaint after a below-threshold pointer press suppr
   await settle();
   // The pointer is still down, so paintSessions returns without consuming the policy change.
   expect(row()).toBe(originalRow);
-  w.dispatchEvent(pointer('pointerup', 7)); // below the drag threshold: no repaint on release
-  await settle();
-  expect(row()).toBe(originalRow);
-
-  // Even though this push's previous config already has strict allowlisting enabled, the policy
-  // differs from the last successful paint, so the pending repaint must be retried.
-  mounted.push(structuredClone(changed));
-  await settle();
-  expect(row()).not.toBe(originalRow);
+  w.dispatchEvent(pointer('pointerup', 7)); // below the drag threshold: the release retries the pending paint
+  await waitFor(() => expect(row()).not.toBe(originalRow));
   row().querySelector<HTMLButtonElement>('.sess-menu')!.click();
   expect(doc.querySelector('.row-menu [data-row-action="trust"]')?.textContent).toContain('Trust chat');
 });

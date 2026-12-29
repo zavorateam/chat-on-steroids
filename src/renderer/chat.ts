@@ -2062,6 +2062,12 @@ function rememberPaintedSidebarPolicy(): void {
   if (config) paintedSidebarPolicy = sidebarPolicySnapshot(config);
 }
 
+/** Whether the sidebar's painted policy no longer matches the saved one (a paint was suppressed). */
+function sidebarPolicyPending(): boolean {
+  const config = deps.state()?.config;
+  return !config || !sidebarPolicyMatches(paintedSidebarPolicy, sidebarPolicySnapshot(config));
+}
+
 /**
  * Which sidebar is drawn, chosen in Appearance. 'projects' is the project tree; 'inbox' is one flat
  * list filtered by project, with active chats first as cards and quiet ones settled below. A changed
@@ -2866,8 +2872,8 @@ function paintSessions(): void {
     pointed.classList.add('is-pointed');
     pointed.addEventListener('pointerleave', () => pointed.classList.remove('is-pointed'), { once: true });
   }
-  // The tooltip of the row still under the pointer follows the new row (its text may have changed);
-  // any other tooltip goes with its row.
+  // The tooltip of the row still under the pointer follows the new row (its text may have changed,
+  // including the age); any other tooltip goes with its row.
   const tooltip = document.getElementById('sessionTooltip');
   if (tooltip && pointed && tooltip.dataset.for === pointedId) placeSessionTooltip(tooltip, pointed);
   else if (tooltip) removeSessionTooltip();
@@ -10728,6 +10734,10 @@ export function initChat(next: Deps): void {
       if (projectGroup(summary.projectId) === projectId) { if (groupId) void applyChatGroups(api.assignChatGroup(id, groupId)); return; }
       void moveChatToProject(id, projectId, groupId);
     }
+  }, () => {
+    // The press ended without a drag: retry a paint that the interaction suppression held back,
+    // so a pending policy/layout/state repaint is not stranded until some later pointer event.
+    if (sidebarPolicyPending() || paintedLayout !== sidebarLayout()) paintSessions();
   });
   void run(api.chatGroups()).then(state => { if (state) { chatGroups = state; paintSessions(); } });
   deps = next;

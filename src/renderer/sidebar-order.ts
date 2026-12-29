@@ -11,7 +11,8 @@ type Entry = { id: string; scope: string };
 export type SidebarDrop = { target: (id: string, at: Element | null) => HTMLElement | null; drop: (id: string, target: HTMLElement) => void };
 
 export function createSidebarOrder(list: HTMLElement, entries: () => Entry[], repaint: () => void,
-  dismissTooltip: () => void = () => document.getElementById('sessionTooltip')?.remove(), place?: SidebarDrop) {
+  dismissTooltip: () => void = () => document.getElementById('sessionTooltip')?.remove(), place?: SidebarDrop,
+  onRelease?: () => void) {
   const orders = new Map<string, string[]>();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -81,6 +82,11 @@ export function createSidebarOrder(list: HTMLElement, entries: () => Entry[], re
       // Replacing the captured row can cancel Chromium's synthetic drop click entirely.
       // Suppress only this gesture, never a later keyboard/programmatic button click.
       window.requestAnimationFrame(() => { suppressClick = false; });
+    } else {
+      // A press below the drag threshold owns no drag. Release it with the normal click that
+      // follows: a paint suppressed during the press can then run, so a pending repaint (policy,
+      // layout, a state push) is not stranded until an unrelated pointer interaction (review 2026-12-17).
+      window.requestAnimationFrame(() => onRelease?.());
     }
   }
   list.addEventListener('pointerdown', event => {
