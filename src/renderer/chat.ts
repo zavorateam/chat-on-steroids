@@ -2108,7 +2108,9 @@ function refreshInboxAgeLabels(): void {
   for (const age of $('chatList').querySelectorAll<HTMLElement>('.sess-age')) {
     const id = age.closest<HTMLElement>('.sess[data-id]')?.dataset.id;
     const summary = id ? byId.get(id) : undefined;
-    if (summary) age.textContent = compactAge(summary.updatedAt);
+    // Write through ui() so the label stays bound to the catalog: a plain textContent write leaves
+    // the node unbound and the next language change would keep the old wording (review 2026-12-17).
+    if (summary) ui(age, 'textContent', () => compactAge(summary.updatedAt));
   }
 }
 

@@ -2,7 +2,8 @@ import { expect, it, vi } from 'vitest';
 import { inboxChat, inboxCardIds, listed, mountInbox, settle, waitFor } from './renderer-state.harness.js';
 
 vi.mock('../src/renderer/workspace-terminal.js', () => ({ createWorkspaceTerminal: () => ({
-  update: vi.fn(), show: vi.fn(), hide: vi.fn(), newTab: vi.fn(() => null), selectTab: vi.fn(), closeTab: vi.fn()
+  update: vi.fn(), show: vi.fn(), hide: vi.fn(), newTab: vi.fn(() => null), tabs: vi.fn(() => []),
+  selectTab: vi.fn(), closeTab: vi.fn(), moveTab: vi.fn()
 }) }));
 vi.mock('../src/renderer/pet.js', () => ({ initPet: () => Object.assign(() => {}, { toggle: () => {}, isVisible: () => false }) }));
 
@@ -66,6 +67,54 @@ it('refreshes Inbox ages in place while visible and stops outside Inbox or when 
 
     chat.chatVisible(false);
     expect(clearInterval).toHaveBeenCalledWith(701);
+  } finally {
+    hideChat?.();
+    for (const restore of restoreSpies.reverse()) restore();
+    clock.mockRestore();
+  }
+});
+
+it('keeps Inbox age labels bound to ui() so a language change rewrites the aged text', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  let hideChat: (() => void) | undefined;
+  let calls = 0;
+  const restoreSpies: Array<() => void> = [];
+  try {
+    const mounted = await mountInbox({
+      listSessions: async () => listed([inboxChat('quiet', { updatedAt: now - 29_000 })])
+    });
+    const doc = mounted.window.document;
+    await waitFor(() => expect(inboxCardIds(doc)).toEqual(['quiet']));
+    const row = doc.querySelector<HTMLElement>('#chatList .sess[data-id="quiet"]')!;
+    const age = row.querySelector<HTMLElement>('.sess-age')!;
+    expect(age.textContent).toBe('now');
+
+    const chat = await import('../src/renderer/chat.js');
+    hideChat = () => chat.chatVisible(false);
+    chat.chatVisible(false);
+    let tick: (() => void) | undefined;
+    const setInterval = vi.spyOn(mounted.window, 'setInterval').mockImplementation(((handler: TimerHandler) => {
+      tick = handler as () => void;
+      return 700 + calls++;
+    }) as typeof mounted.window.setInterval);
+    restoreSpies.push(() => setInterval.mockRestore());
+    chat.chatVisible(true);
+
+    // The timer paints a real age ("1m") through ui(); then a language change must re-read the binding
+    // and show the age in the new language instead of keeping the old text (review 2026-12-17).
+    await settle();
+    const aged = doc.querySelector<HTMLElement>('#chatList .sess[data-id="quiet"] .sess-age')!;
+    clock.mockReturnValue(now + 31_000);
+    tick!();
+    expect(aged.textContent).toBe('1m');
+    const { setLanguage } = await import('../src/renderer/i18n.js');
+    setLanguage('ru');
+    expect(aged.textContent).toBe('1 мин');
+    setLanguage('de');
+    expect(aged.textContent).toBe('1 min');
+    setLanguage('en');
+    expect(aged.textContent).toBe('1m');
   } finally {
     hideChat?.();
     for (const restore of restoreSpies.reverse()) restore();
