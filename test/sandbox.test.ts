@@ -149,6 +149,52 @@ it('does not turn a transient I/O failure into an unapproved native-path refusal
   } finally { realpath.mockRestore(); }
 });
 
+it('continues past an irrelevant root whose transient check fails and resolves the healthy root', async () => {
+  const flakyRoot = path.join(base, 'flaky-root-that-does-not-exist-yet');
+  const twoRoots: Root[] = [
+    { name: 'flaky', path: flakyRoot },
+    { name: 'project', path: approved }
+  ];
+  // The flaky root is unrelated to the target and its realpath fails transiently; the target
+  // lives under the healthy approved root and must still resolve — also when addressed by its
+  // native spelling, which checks the approved roots one by one.
+  const original = IS_WINDOWS ? (await import('../src/main/rawfs.js')).rawRealpathNative : fs.realpath;
+  const wrapped = vi.fn(async (target: string) => {
+    if (path.resolve(target) === flakyRoot) throw Object.assign(new Error('private root'), { code: 'EIO' });
+    return (original as (target: string) => Promise<string>)(target);
+  });
+  const spy = IS_WINDOWS
+    ? vi.spyOn(await import('../src/main/rawfs.js'), 'rawRealpathNative').mockImplementation(wrapped as any)
+    : vi.spyOn(fs, 'realpath').mockImplementation(wrapped as any);
+  try {
+    const resolved = await resolvePath(twoRoots, path.join(approved, 'sub', 'nested.txt'));
+    expect(resolved.real).toBe(path.join(approved, 'sub', 'nested.txt'));
+    expect(resolved.virtual).toBe('/project/sub/nested.txt');
+    expect(wrapped).toHaveBeenCalled();
+  } finally { spy.mockRestore(); }
+});
+
+it('keeps an unrelated root\'s transient failure retryable when no root validates the target', async () => {
+  const flakyRoot = path.join(base, 'flaky-root-that-does-not-exist-yet');
+  const twoRoots: Root[] = [
+    { name: 'flaky', path: flakyRoot },
+    { name: 'project', path: approved }
+  ];
+  // The target is outside every approved root. The unrelated root's temporary failure must
+  // still surface as retryable, not as a false "not inside an approved folder" refusal.
+  const original = IS_WINDOWS ? (await import('../src/main/rawfs.js')).rawRealpathNative : fs.realpath;
+  const wrapped = vi.fn(async (target: string) => {
+    if (path.resolve(target) === flakyRoot) throw Object.assign(new Error('private root'), { code: 'EIO' });
+    return (original as (target: string) => Promise<string>)(target);
+  });
+  const spy = IS_WINDOWS
+    ? vi.spyOn(await import('../src/main/rawfs.js'), 'rawRealpathNative').mockImplementation(wrapped as any)
+    : vi.spyOn(fs, 'realpath').mockImplementation(wrapped as any);
+  try {
+    await expect(resolvePath(twoRoots, path.join(outside, 'secret.txt'))).rejects.toBeInstanceOf(SandboxUnavailableError);
+  } finally { spy.mockRestore(); }
+});
+
 describe('resolvePath — traversal', () => {
   it('rejects ".." segments', async () => {
     const err = await expectRefused('/project/../outside/secret.txt');

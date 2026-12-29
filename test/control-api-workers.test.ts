@@ -29,7 +29,7 @@ const { resetWorkspaces, setWorkspaceFor } = await import('../src/main/workspace
 const { createRegistrar } = await import('../src/main/mcp/kernel.js');
 const { registerCoreTools } = await import('../src/main/mcp/tools-core.js');
 const { emptyEvidence, runInCallContext } = await import('../src/main/mcp/call-context.js');
-const { appendEvent, createSession, initSessionStore, resetSessionStoreForTests, upsertMessageEvent } = await import('../src/main/session/store.js');
+const { appendEvent, bindSessionProject, createSession, initSessionStore, resetSessionStoreForTests, upsertMessageEvent } = await import('../src/main/session/store.js');
 const { initSecretsPath } = await import('../src/main/secrets.js');
 const ownerId = '11111111-1111-4111-8111-111111111111';
 let directory: string;
@@ -110,7 +110,7 @@ async function streamEvents(sessionId: string, from: number, count: number) {
   });
 }
 
-async function workerRead(runId: string, conversationId: string, agent = 'worker-1') {
+async function workerRead(runId: string, conversationId: string, agent = 'worker-1', sessionId: string | null = null) {
   const registrar = createRegistrar(null, { roots: config.getConfig().roots, caps: config.effectiveCapabilities(config.getConfig()),
     readOnly: false, agentTools: false, sessionTools: false, exposedFinishTool: false }, 'core');
   let read: ((args: { paths: string[] }) => Promise<ToolResult>) | undefined;
@@ -118,7 +118,7 @@ async function workerRead(runId: string, conversationId: string, agent = 'worker
   registerCoreTools(registrar);
   if (!read) throw new Error('Read tool is missing');
   return runInCallContext({ startedAt: Date.now(), transportKey: null, agent, outcome: null, evidence: emptyEvidence(),
-    caller: { transportKey: null, requestId: null, conversationId, sessionId: null, runId } }, () => read!({ paths: ['result.txt'] }));
+    caller: { transportKey: null, requestId: null, conversationId, sessionId, runId } }, () => read!({ paths: ['result.txt'] }));
 }
 
 it.each([false, true])('keeps the selected project and a repeated worker assignment when Git isolation is %s', async autoWorktrees => {
@@ -361,6 +361,53 @@ it('restores the strict local project workspace from durable worker admission, n
   const revoked = await workerRead(accepted.body.runId, 'restart-bound-worker');
   expect(revoked.isError).toBe(true);
   expect(JSON.stringify(revoked.content)).not.toContain('Retained bound project');
+});
+
+it('refuses a tool call from a parked strict worker chat instead of using the prime project folder', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'parked-bound-project-')));
+  const primeFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'prime-project-')));
+  const learnedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'learned-folder-')));
+  const current = config.getConfig();
+  await config.saveConfig({ ...current, roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...current.multiAgent, autoWorktrees: false } });
+  await addProject(selected);
+  const primeProject = await addProject(primeFolder);
+  await fs.writeFile(path.join(selected, 'result.txt'), 'Bound project content');
+  await fs.writeFile(path.join(primeFolder, 'result.txt'), 'Prime project content');
+  await fs.writeFile(path.join(learnedFolder, 'result.txt'), 'Learned folder content');
+
+  // The prime and its worker session both carry the prime's session project (inherited for
+  // grouping), and the worker chat has a learned cwd. Neither is a bound-worker workspace.
+  const primeSession = await createSession({ title: 'Prime session', conversationId: 'parked-bound-prime' });
+  await bindSessionProject(primeSession.id, primeProject.id);
+  const workerSession = await createSession({ title: 'Worker session', conversationId: 'parked-bound-worker',
+    origin: { kind: 'worker', fromSessionId: primeSession.id, agentId: 'worker-1', task: 'Inspect the bound project.' } });
+
+  const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Inspect the bound project.' }] });
+  expect(accepted.status, JSON.stringify(accepted.body)).toBe(202);
+  const runId = accepted.body.runId;
+  broker.bindConversation('worker-1', 'parked-bound-worker', runId);
+  const live = await workerRead(runId, 'parked-bound-worker', 'worker-1', workerSession.id);
+  expect(live.isError).not.toBe(true);
+  expect(live.content).toContainEqual({ type: 'text', text: expect.stringContaining('Bound project content') });
+
+  // Park the strict family, then make a tool call from the worker's chat. Dormant families
+  // carry no live binding authority: the call must be refused, not served from the prime's
+  // inherited session project or a learned cwd.
+  broker.finishAgent({ conversationId: 'parked-bound-worker' }, 'RESULT: parked');
+  expect(broker.releaseQuiescentRun({ allowPendingReports: true }, runId)).toBe(true);
+  expect(broker.snapshotSwarm()!.dormantRuns?.[0]?.externalProjectRequired).toBe(true);
+  setWorkspaceFor('chat:parked-bound-worker', { real: learnedFolder, virtual: '/approved/' + path.basename(learnedFolder) });
+  const parked = await workerRead(runId, 'parked-bound-worker', 'worker-1', workerSession.id);
+  expect(parked.isError).toBe(true);
+  expect(JSON.stringify(parked.content)).toContain('PROJECT_BINDING_INVALID');
+  expect(JSON.stringify(parked.content)).not.toContain('Bound project content');
+  expect(JSON.stringify(parked.content)).not.toContain('Prime project content');
+  expect(JSON.stringify(parked.content)).not.toContain('Learned folder content');
+  // A resumed run id is not live binding authority either: the family is still dormant.
+  const resumed = await workerRead(runId, 'parked-bound-worker', 'worker-1', workerSession.id);
+  expect(resumed.isError).toBe(true);
+  expect(JSON.stringify(resumed.content)).not.toContain('Prime project content');
 });
 
 it.each(['active', 'parked'] as const)('preserves a coherent legacy strict binding after %s restore', async state => {

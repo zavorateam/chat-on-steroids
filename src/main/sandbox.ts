@@ -392,6 +392,7 @@ async function normaliseNativePath(roots: readonly Root[], input: string): Promi
     }
     canonicalNative = native;
   }
+  let transientError: unknown;
   for (const root of roots) {
     // A server root has no path on this computer to compare with.
     if (root.remote) continue;
@@ -399,7 +400,9 @@ async function normaliseNativePath(roots: readonly Root[], input: string): Promi
     try {
       rootReal = await realRoot(root);
     } catch (error) {
-      if (error instanceof SandboxUnavailableError || isTransientFilesystemError(error)) throw error;
+      // An unrelated root that cannot be checked right now must not hide a healthy root that
+      // does contain the target. Remember the first transient failure and keep looking.
+      if (error instanceof SandboxUnavailableError || isTransientFilesystemError(error)) transientError ??= error;
       continue;
     }
     if (isContained(rootReal, canonicalNative)) {
@@ -411,6 +414,9 @@ async function normaliseNativePath(roots: readonly Root[], input: string): Promi
       throw new SandboxError('Path escapes its approved folder via a link');
     }
   }
+  // No approved root validated the target: if any root could not be checked at all, report
+  // that retryable condition rather than claiming the path is outside every approved folder.
+  if (transientError !== undefined) throw transientError;
   const names = roots.map((r) => `/${r.name}`).join(', ') || '(none approved)';
   const suggestion = suggestApprovedSpelling(roots, nativeSegments.filter((part) => part.length > 0));
   throw new SandboxError(
