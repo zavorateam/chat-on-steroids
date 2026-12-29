@@ -866,6 +866,35 @@ it('observes fire-and-forget and awaited failures across a queued controls refre
   }
 });
 
+it('starts Stop\'s controls read at once instead of queueing behind a hung read of the same selection', async () => {
+  const { w } = await boot([]);
+  const api = (w as any).api;
+  const stop = vi.fn(async () => ({ ok: true, data: {} }));
+  api.stopSessionTurn = stop;
+  const pending: Array<{ resolve: (value: any) => void }> = [];
+  api.getSessionControls = () => new Promise(resolve => pending.push({ resolve }));
+  // A regular push asks for controls; its read never answers (a hung getSessionControls for this chat).
+  const chat = await import('../src/renderer/chat.js');
+  chat.chatApply((await api.getState()).data);
+  await waitFor(() => expect(pending).toHaveLength(1));
+  const send = w.document.getElementById('chatSend') as HTMLButtonElement;
+  expect(send.dataset.action).toBe('stop');
+  expect(send.getAttribute('aria-label')).toBe('Stop turn');
+
+  // Stop is pressed while that read is still hanging. It must not wait behind it: its own read
+  // starts immediately and answers, and the turn is stopped (review 2026-12-17).
+  send.click();
+  await waitFor(() => expect(pending).toHaveLength(2));
+  pending[1]!.resolve({ ok: true, data: { sessionId: '2026-09-02-test0001', conversationId: 'chat-a', automation: 'off', objective: '',
+    activeTurnId: 'held-turn', heldTurnId: null, finishHeld: false, blocked: '', job: null } });
+  await waitFor(() => expect(stop).toHaveBeenCalledWith('2026-09-02-test0001', 'held-turn', 'chat-a'));
+  // The earlier hung read still settles its own waiter later without retargeting anything.
+  pending[0]!.resolve({ ok: true, data: { sessionId: '2026-09-02-test0001', conversationId: 'chat-a', automation: 'off', objective: '',
+    activeTurnId: 'other-turn', heldTurnId: null, finishHeld: false, blocked: '', job: null } });
+  await settle();
+  expect(stop).toHaveBeenCalledTimes(1);
+});
+
 it("retires the running turn's lines when the turn ends after its rows were drawn (2026-10-12)", async () => {
   // The turn's end reached the header ("Worked for") after the last rows were drawn; the timeline kept
   // "Working for" and "Thinking" frozen under the finished answer until another event arrived.

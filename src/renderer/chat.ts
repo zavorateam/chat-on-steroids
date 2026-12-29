@@ -3946,8 +3946,10 @@ function applyUserRequests(sessionId: string | null, requests: UserRequestView[]
  */
 let controlsAskedAt = 0;
 const RUNNING_CONTROLS_RECHECK_MS = 20_000;
-/** @internal Exported so the renderer's promise/retry contract can be tested directly. */
-export function refreshSessionControls(): Promise<void> {
+/** @internal Exported so the renderer's promise/retry contract can be tested directly.
+ *  `startNow` lets a Stop-triggered refresh start immediately instead of queuing behind an older
+ *  same-selection read that may be hung (review 2026-12-17). */
+export function refreshSessionControls(startNow = false): Promise<void> {
   const selection = selectionGeneration;
   // Retire selection-owned UI before joining any same-selection queue. A different selection
   // gets an independent root below, but keeping this outside the task also means a saved-summary
@@ -3960,7 +3962,9 @@ export function refreshSessionControls(): Promise<void> {
   let root = controlsRefreshTask;
   // Do not serialize a new selection behind a request that may never settle. The old root
   // remains reachable by its existing callers; its generation fence prevents publication.
-  if (root && root.selection !== selection) root = null;
+  // A Stop-triggered refresh is the same: an older read that has not answered must not keep
+  // Stop from asking fresh controls, even while the same chat stays selected.
+  if (root && (root.selection !== selection || startNow)) root = null;
   if (root) {
     let tail = root;
     while (tail.successor) tail = tail.successor;
@@ -3969,6 +3973,9 @@ export function refreshSessionControls(): Promise<void> {
   if (!root) {
     root = createControlsRefreshTask(undefined, selection);
     controlsRefreshTask = root;
+    // Stop's own read goes first; older reads keep their own root and settle their own waiters
+    // (their generation fence already drops their answers). Log the start so a stuck read is visible.
+    if (startNow) console.info('Session controls: immediate refresh started by Stop');
   } else {
     let tail = root;
     while (tail.successor) tail = tail.successor;
@@ -10411,7 +10418,10 @@ async function sendComposer(delivery?: 'finish' | 'auto' | 'after-turn', plan?: 
     const shownConversation = shownTurn ? controlledConversationId : null;
     const shownPendingId = !shownTurn && paintedPendingCancel?.target === target && paintedPendingCancel.selection === selection
       ? paintedPendingCancel.id : null;
-    await refreshSessionControls();
+    // A Stop press starts its own controls read immediately instead of queueing behind an older
+    // read of the same selection that may be hung: the button would otherwise stay "Stop requested"
+    // and never reach stopCurrentTurn until the selection changed (review 2026-12-17).
+    await refreshSessionControls(true);
     if (!sameSelection()) return;
     // An actual turn takes precedence over queued follow-ups. Stop never silently
     // becomes cancellation of a different pending input in that same chat.
